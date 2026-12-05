@@ -235,11 +235,25 @@ impl PredictionStore {
     }
 
     pub fn top1(&self, context: UnitId) -> Option<UnitId> {
-        self.predict(context).into_iter().next().map(|(e, _)| e.next_unit)
+        self.top1_with_score(context).map(|(unit, _)| unit)
     }
 
+    /// Select just the highest-scoring route without allocating or ranking all candidates.
     pub fn top1_with_score(&self, context: UnitId) -> Option<(UnitId, f64)> {
-        self.predict(context).into_iter().next().map(|(e, s)| (e.next_unit, s))
+        let mut best: Option<(UnitId, f64)> = None;
+        for &index in self.source_index.get(&context)? {
+            let edge = &self.edges[index];
+            let score = edge.score();
+            if score.is_nan() {
+                // Keep the previous stable-sort behavior for unordered scores.
+                return self.predict(context).into_iter().next().map(|(e, s)| (e.next_unit, s));
+            }
+            // Equal scores retain the first inserted edge, as in stable predict().
+            if best.is_none_or(|(_, current)| score > current) {
+                best = Some((edge.next_unit, score));
+            }
+        }
+        best
     }
 
     /// Return up to `k` best candidates for `context`, ranked by score.
@@ -348,6 +362,50 @@ mod tests {
         let (unit, score) = store.top1_with_score(p(1)).unwrap();
         assert_eq!(unit, p(2));
         assert!(score > 0.0);
+    }
+
+    #[test]
+    fn test_top1_matches_stable_ranking_across_feedback_and_ties() {
+        for offset in 0..32u32 {
+            let mut store = PredictionStore::new();
+            for i in 0..128u32 {
+                let unit = p(100 + (i * 17 + offset) % 128);
+                for _ in 0..=(i + offset) % 9 {
+                    store.observe(p(1), unit);
+                }
+                store.apply_feedback_to_edge(p(1), unit, ((i % 7) as f64 - 3.0) / 2.0, 0.99);
+            }
+            for context in [p(1), p(2)] {
+                let expected = store.predict(context).first().map(|(e, s)| (e.next_unit, *s));
+                assert_eq!(store.top1_with_score(context), expected);
+                assert_eq!(store.top1(context), expected.map(|(unit, _)| unit));
+            }
+        }
+        let mut tied = PredictionStore::new();
+        tied.observe(p(1), p(9));
+        tied.observe(p(1), p(2));
+        assert_eq!(tied.top1(p(1)), Some(p(9)));
+        tied.observe(p(1), p(2));
+        assert_eq!(tied.top1(p(1)), Some(p(2)));
+    }
+
+    #[test]
+    fn test_top1_preserves_nonfinite_score_ranking() {
+        let mut store = PredictionStore::new();
+        let context = p(1);
+        store.observe(context, p(9));
+        store.get_or_create(context, p(2)).avoidance = f64::NEG_INFINITY;
+        store.get_or_create(context, p(3)).usage_strength = f64::NEG_INFINITY;
+        assert_eq!(store.top1_with_score(context), Some((p(2), f64::INFINITY)));
+        let edge = store.get_or_create(context, p(2));
+        edge.usage_strength = f64::NEG_INFINITY;
+        assert!(edge.score().is_nan());
+
+        let ranked = store.predict(context);
+        let (expected, score) = ranked[0];
+        let (unit, actual) = store.top1_with_score(context).unwrap();
+        assert_eq!(unit, expected.next_unit);
+        assert_eq!(actual.to_bits(), score.to_bits());
     }
 
     #[test]

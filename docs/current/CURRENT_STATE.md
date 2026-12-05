@@ -29,6 +29,7 @@ integration tests: 185 (+ 248 unit tests = 433 total)
 - **Factorization Pressure** (merge_right_reuse; net_gain = count - FACTORIZATION_SCALE*(reuse-1)) ← Phase E (§27修正)
 - **TransformKind** (EquivalentView/Mapping/Inverse/Composed; conditional merge_identities) ← Phase F (§17修正)
 - **Route Source Index** (source_index in PredictionStore, O(N)→O(K)) ← Phase 5
+- **Top-1 route selection**: scans the existing source index without a candidate Vec or full sort for ordered scores, retaining first-insertion ties and the previous ranking fallback for NaN. Full-ranking/Top-K APIs are unchanged.
 - **Segmentation O(L log L)** (priority queue + doubly-linked slots) ← Phase 6
 - **Unified Relation Core** (RelationStore: Route/Adjacency/DerivedFrom) ← Phase 7
 - **HOT/SLEEP 物理分離** (hot_pair_to_id Recognition index) ← Phase 8

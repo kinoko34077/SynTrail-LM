@@ -25,7 +25,7 @@ pub struct EvalResult {
 /// Measure performance of `model` on `text` without any state mutation (EV-01).
 ///
 /// For each line:
-///   1. Encode to primitive IDs using a throw-away clone (never touches model.primitives)
+///   1. Encode to primitive IDs using temporary IDs for unknown scalars
 ///   2. Segment with current chunks (read-only)
 ///   3. Count decisions / chars
 ///   4. Check top-1 prediction accuracy over adjacent unit pairs
@@ -41,7 +41,7 @@ pub fn evaluate_frozen(model: &ModelState, text: &str) -> EvalResult {
         line_count += 1;
 
         // Encode without registering new primitives
-        let mut tmp_prims = model.primitives.clone();
+        let mut tmp_prims = model.primitives.frozen_encoder();
         let prim_ids = tmp_prims.encode(line);
         char_count += prim_ids.len() as u64;
 
@@ -94,7 +94,7 @@ pub fn evaluate_supervised_pair_frozen(
     // Encode prompt+TB as context (TB anchors the boundary), and response separately.
     // Separate encoding avoids complex boundary alignment in the segmented sequence.
     let tb = crate::model::TURN_BOUNDARY_CHAR;
-    let mut tmp_prims = model.primitives.clone();
+    let mut tmp_prims = model.primitives.frozen_encoder();
     let prompt_tb = format!("{}{}", prompt, tb);
     let prompt_prim_ids = tmp_prims.encode(&prompt_tb);
     let response_prim_ids = tmp_prims.encode(response);
@@ -153,8 +153,8 @@ pub fn evaluate_sample_frozen(model: &ModelState, sample: &str) -> EvalResult {
         };
     }
 
-    // Encode without registering new primitives (clone discarded after)
-    let mut tmp_prims = model.primitives.clone();
+    // Encode without registering new primitives (temporary scope discarded after)
+    let mut tmp_prims = model.primitives.frozen_encoder();
     let prim_ids = tmp_prims.encode(sample);
     let char_count = prim_ids.len() as u64;
 

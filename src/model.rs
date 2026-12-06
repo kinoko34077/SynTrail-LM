@@ -76,8 +76,18 @@ impl GenerationState {
         if self.last_emitted.len() < window {
             return false; // window not yet full
         }
-        let distinct: std::collections::HashSet<_> = self.last_emitted.iter().collect();
-        distinct.len() <= 2
+        // Only the existence of a third distinct unit matters.
+        let Some(&first) = self.last_emitted.front() else { return true; };
+        let mut second = None;
+        for &emitted in self.last_emitted.iter().skip(1) {
+            if emitted == first { continue; }
+            match second {
+                None => second = Some(emitted),
+                Some(other) if other == emitted => {},
+                Some(_) => return false,
+            }
+        }
+        true
     }
 
     pub fn is_recent_route(&self, context: crate::units::UnitId, next: crate::units::UnitId) -> bool {
@@ -100,14 +110,14 @@ impl GenerationState {
     /// k-gram (k ∈ 1..=pattern_max).  Returns false when the tail is shorter than k*threshold.
     pub fn detect_surface_repetition(&self, pattern_max: usize, threshold: usize) -> bool {
         if threshold < 2 { return false; }
-        let tail: Vec<u32> = self.primitive_tail.iter().copied().collect();
+        let tail = &self.primitive_tail;
+        let len = tail.len();
         for k in 1..=pattern_max {
             let needed = k * threshold;
-            if tail.len() < needed { continue; }
-            let pattern = &tail[tail.len() - k..];
+            if len < needed { continue; }
             let all_match = (1..threshold).all(|i| {
-                let start = tail.len() - k * (i + 1);
-                &tail[start..start + k] == pattern
+                let start = len - k * (i + 1);
+                tail.range(start..start + k).eq(tail.range(len - k..len))
             });
             if all_match { return true; }
         }
@@ -1114,6 +1124,81 @@ fn pseudo_rand(left: UnitId, right: UnitId, count: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stagnation_matches_old_distinct_set_across_window_changes() {
+        for sequence in 0..3_u32.pow(8) {
+            for mode in 0..5 {
+                let mut state = GenerationState::new();
+                let mut old = std::collections::VecDeque::new();
+                let mut code = sequence;
+                for step in 0..8 {
+                    let unit = UnitId::primitive(code % 3 + 1);
+                    code /= 3;
+                    let max = match mode {
+                        0 => 0_usize, 1 => 2, 2 => 3,
+                        3 => 1 + step % 4, _ => 4 - step % 4,
+                    };
+                    let window = max.max(2) * 2;
+                    old.push_back(unit);
+                    if old.len() > window { old.pop_front(); }
+                    let expected = old.len() >= window &&
+                        old.iter().collect::<std::collections::HashSet<_>>().len() <= 2;
+                    assert_eq!(state.record_emitted(unit, max), expected);
+                    assert_eq!(state.last_emitted, old);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn surface_repetition_matches_old_contiguous_copy_in_wrapped_deques() {
+        fn old(tail: &std::collections::VecDeque<u32>, pattern_max: usize, threshold: usize) -> bool {
+            if threshold < 2 { return false; }
+            let tail: Vec<_> = tail.iter().copied().collect();
+            for k in 1..=pattern_max {
+                if tail.len() < k * threshold { continue; }
+                let pattern = &tail[tail.len() - k..];
+                if (1..threshold).all(|i| {
+                    let start = tail.len() - k * (i + 1);
+                    &tail[start..start + k] == pattern
+                }) { return true; }
+            }
+            false
+        }
+
+        let mut saw_wrapped = false;
+        for len in 0..=7_usize {
+            for sequence in 0..3_u32.pow(len as u32) {
+                for shift in [0, 5] {
+                    let mut state = GenerationState::new();
+                    state.primitive_tail = std::collections::VecDeque::with_capacity(8);
+                    state.primitive_tail.resize(8, 0);
+                    for _ in 0..shift {
+                        state.primitive_tail.pop_front();
+                        state.primitive_tail.push_back(0);
+                    }
+                    state.primitive_tail.truncate(len);
+                    let mut code = sequence;
+                    for value in &mut state.primitive_tail {
+                        *value = code % 3 + 1;
+                        code /= 3;
+                    }
+                    saw_wrapped |= !state.primitive_tail.as_slices().1.is_empty();
+                    for pattern_max in 0..=5 {
+                        for threshold in 0..=5 {
+                            assert_eq!(
+                                state.detect_surface_repetition(pattern_max, threshold),
+                                old(&state.primitive_tail, pattern_max, threshold),
+                                "len={len} sequence={sequence} shift={shift} k={pattern_max} threshold={threshold}",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(saw_wrapped, "regression must exercise a physically wrapped deque");
+    }
 
     #[test]
     fn test_train_registers_primitives() {

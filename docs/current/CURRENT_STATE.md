@@ -21,7 +21,8 @@ integration tests: 185 (+ 248 unit tests = 433 total)
 - **EOS turn learning** (session.turn(): expose_with_turn_boundary + returns emitted_text)
 - **Representation preferred fallback** (pick_next_unit: RepresentationStore.preferred() before lineage)
 - **Cycle fallback chain** (Recall → Generalize → stop, instead of immediate break)
-- Frozen Eval (evaluate_frozen, evaluate_sample_frozen)
+- Frozen Eval (evaluate_frozen, evaluate_sample_frozen): evaluation borrows the existing primitive vocabulary and assigns only unknown IDs locally (#28).
+- GenerationState stagnation/surface-repetition checks: third-distinct detection and direct deque range comparison replace the temporary full set and copied vector (#30).
 - History DB (SQLite)
 - Snapshot (JSON / SQLite)
 - **Representation Lineage** (RepresentationStore, preference_score, predecessor_of) ← Phase B

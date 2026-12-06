@@ -16,6 +16,25 @@ pub struct PrimitiveRegistry {
     id_to_scalar: Vec<char>,
 }
 
+/// Evaluation-only view: existing IDs are borrowed; only unknown scalars
+/// receive temporary IDs in the same encounter order as a registry clone.
+pub(crate) struct FrozenPrimitiveEncoder<'a> {
+    base: &'a PrimitiveRegistry,
+    unknown: HashMap<char, PrimitiveId>,
+}
+
+impl FrozenPrimitiveEncoder<'_> {
+    pub(crate) fn encode(&mut self, text: &str) -> Vec<PrimitiveId> {
+        text.chars().map(|c| {
+            if let Some(id) = self.base.id(c) {
+                return id;
+            }
+            let next = (self.base.len() + self.unknown.len() + 1) as PrimitiveId;
+            *self.unknown.entry(c).or_insert(next)
+        }).collect()
+    }
+}
+
 impl Default for PrimitiveRegistry {
     fn default() -> Self {
         Self::new()
@@ -68,6 +87,11 @@ impl PrimitiveRegistry {
     /// new scalars encountered along the way.
     pub fn encode(&mut self, text: &str) -> Vec<PrimitiveId> {
         text.chars().map(|c| self.register(c)).collect()
+    }
+
+    /// Start a fresh temporary ID scope without copying the existing registry.
+    pub(crate) fn frozen_encoder(&self) -> FrozenPrimitiveEncoder<'_> {
+        FrozenPrimitiveEncoder { base: self, unknown: HashMap::new() }
     }
 
     /// Encode without registering: skip characters that are not yet registered.
@@ -158,6 +182,26 @@ mod tests {
         // new char grows it by exactly 1
         reg.encode("え");
         assert_eq!(reg.len(), len_before + 1);
+    }
+
+    #[test]
+    fn frozen_encoder_matches_clone_across_scopes() {
+        let mut reg = PrimitiveRegistry::new();
+        reg.encode("a日\0\n");
+        let original_len = reg.len();
+        for first in ["", "a日", "😀β😀", "日\n\0β", "β😀日a"] {
+            for second in ["", "βa😀", "😀😀", "日\n\0", "新β新"] {
+                let mut old = reg.clone();
+                let mut frozen = reg.frozen_encoder();
+                assert_eq!(frozen.encode(first), old.encode(first));
+                assert_eq!(frozen.encode(second), old.encode(second));
+                assert_eq!(frozen.unknown.len(), old.len() - original_len);
+            }
+        }
+        let known = reg.frozen_encoder().encode("a日\0\n");
+        assert_eq!(known, reg.encode_existing("a日\0\n"));
+        assert_eq!(reg.len(), original_len);
+        assert_eq!(reg.id('😀'), None);
     }
 
     #[test]

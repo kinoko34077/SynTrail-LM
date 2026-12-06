@@ -191,6 +191,67 @@ mod tests {
     use super::*;
     use crate::model::ModelState;
 
+    // Test-only baseline: retain the old registry-clone encoding and score
+    // the same segmented sequences, including the supervised boundary.
+    fn clone_baseline(
+        model: &ModelState,
+        sequences: &[&str],
+        supervised_prompt: Option<&str>,
+    ) -> (u64, u64, u64, u64) {
+        let mut stats = (0, 0, 0, 0);
+        for text in sequences {
+            let mut old = model.primitives.clone();
+            let previous = supervised_prompt.and_then(|prompt| {
+                let with_tb = format!("{}{}", prompt, crate::model::TURN_BOUNDARY_CHAR);
+                segment(&old.encode(&with_tb), &model.chunks, SEGMENT_MIN_SCORE)
+                    .last().copied()
+            });
+            let ids = old.encode(text);
+            let units = segment(&ids, &model.chunks, SEGMENT_MIN_SCORE);
+            stats.0 += ids.len() as u64;
+            stats.1 += units.len() as u64;
+            let mut previous = previous;
+            for next in units {
+                if let Some(ctx) = previous {
+                    stats.3 += 1;
+                    if model.predictions.top1(ctx) == Some(next) { stats.2 += 1; }
+                }
+                previous = Some(next);
+            }
+        }
+        stats
+    }
+
+    #[test]
+    fn frozen_evaluation_matches_clone_baseline() {
+        let mut trained = ModelState::new();
+        for _ in 0..20 { trained.expose_supervised_pair("日a", "a日\nhello"); }
+        let empty = ModelState::new();
+        for model in [&empty, &trained] {
+            let original_len = model.primitives.len();
+            let original_tick = model.tick;
+            for text in ["", "日a", "😀β😀\nβ日😀\n\nhello", "新\0\r\n😀", "a\n"] {
+                let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
+                for (actual, expected, line_count) in [
+                    (evaluate_frozen(model, text), clone_baseline(model, &lines, None), lines.len()),
+                    (evaluate_sample_frozen(model, text), clone_baseline(model, &[text], None), text.lines().count()),
+                    (evaluate_supervised_pair_frozen(model, "😀日β", text),
+                     clone_baseline(model, &[text], Some("😀日β")), text.lines().count()),
+                ] {
+                    let (chars, decisions, correct, total) = expected;
+                    assert_eq!((actual.char_count, actual.decision_count, actual.correct_predictions,
+                                actual.total_predictions), expected);
+                    assert_eq!(actual.line_count, line_count);
+                    assert_eq!(actual.dpc, if chars == 0 { 0.0 } else { decisions as f64 / chars as f64 });
+                    assert_eq!(actual.prediction_accuracy,
+                               if total == 0 { 0.0 } else { correct as f64 / total as f64 });
+                }
+            }
+            assert_eq!(model.primitives.len(), original_len);
+            assert_eq!(model.tick, original_tick);
+        }
+    }
+
     #[test]
     fn ev01_evaluate_frozen_does_not_mutate() {
         let mut m = ModelState::new();
